@@ -63,7 +63,7 @@ ensure_scanner() {
   local url
   # 通过 GitHub Releases API 自动获取适合平台的发行资产下载链接
   url=$(curl -s "https://api.github.com/repos/XTLS/RealiTLScanner/releases/latest" \
-        | grep "browser_download_url" | grep "$arch" | head -n1 | cut -d '"' -f4)
+        | grep "browser_download_url" | grep "$arch" | head -n1 | cut -d '\"' -f4)
   if [ -z "$url" ]; then
     err "无法获取 RealiTLScanner 的下载地址，请检查网络或 GitHub API 访问是否受限"
     return 1
@@ -107,6 +107,43 @@ ensure_scanner() {
   echo -e "  或将脚本安装为系统命令：${C_YELLOW}sudo cp \"$0\" /usr/local/bin/sniscan && sudo chmod +x /usr/local/bin/sniscan${C_RESET}"
   echo -e "  然后可直接运行：${C_GREEN}sniscan${C_RESET}"
   echo
+}
+
+# 新增：强制更新/覆盖本地 RealiTLScanner 到最新版本
+update_scanner() {
+  echo -e "${C_DIM}开始检查 RealiTLScanner 的最新发布...${C_RESET}"
+  local arch; arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+  local url tmp bak
+  url=$(curl -s "https://api.github.com/repos/XTLS/RealiTLScanner/releases/latest" \
+        | grep "browser_download_url" | grep "$arch" | head -n1 | cut -d '\"' -f4)
+  if [ -z "$url" ]; then
+    err "无法获取下载地址，请检查网络或 GitHub API 访问是否受限"
+    return 1
+  fi
+  tmp=$(mktemp -t realitl_update.XXXXXX) || tmp="/tmp/realitl_update.$$"
+  echo -e "${C_DIM}正在下载：$url${C_RESET}"
+  if ! curl -fsSL "$url" -o "$tmp"; then
+    err "下载失败：$url"
+    [ -f "$tmp" ] && rm -f "$tmp"
+    return 1
+  fi
+  chmod +x "$tmp"
+  if [ -f "$BIN_PATH" ]; then
+    bak="${BIN_PATH}.bak.$(date +%s)"
+    if mv "$BIN_PATH" "$bak"; then
+      log "backup previous scanner to $bak"
+    else
+      warn "备份旧的 RealiTLScanner 失败，将继续覆盖"
+    fi
+  fi
+  if mv "$tmp" "$BIN_PATH"; then
+    ok "RealiTLScanner 已更新并安装到 $BIN_PATH"
+    log "updated scanner from $url"
+    return 0
+  else
+    err "移动新二进制失败，保留在 $tmp"
+    return 1
+  fi
 }
 
 get_public_ip() {
@@ -162,7 +199,7 @@ run_scan() {
 
 # ────────────────────────────── 级别一：精确狙击 ──────────────────────────────
 level_precise() {
-  echo -e "${C_GREEN}🟢 精��狙击模式${C_RESET}  — 输入你已确认干净的特定 C 段"
+  echo -e "${C_GREEN}🟢 精确狙击模式${C_RESET}  — 输入你已确认干净的特定 C 段"
   read -rp "  目标 CIDR（如 45.192.150.0/24）: " cidr
   valid_cidr "$cidr" || { err "CIDR 格式不合法"; pause; return; }
   read -rp "  端口 [默认 $DEFAULT_PORT]: " port; port=${port:-$DEFAULT_PORT}
@@ -225,9 +262,54 @@ level_adjacent() {
   pause
 }
 
-# (其余脚本内容保持不变，略...)
+# ────────────────────────────── 自我更新（从仓库 raw 下载更新脚本）─────────────────────────────
+self_update() {
+  echo -e "${C_DIM}检查脚本更新：$SELF_URL${C_RESET}"
+  tmp=$(mktemp -t sniscan_update.XXXXXX) || tmp="/tmp/sniscan_update.$$"
+  if ! curl -fsSL "$SELF_URL" -o "$tmp"; then
+    err "下载更新失败：$SELF_URL"
+    [ -f "$tmp" ] && rm -f "$tmp"
+    return 1
+  fi
+  # 如果文件相同则退出
+  if cmp -s "$tmp" "$0" 2>/dev/null; then
+    ok "当前脚本已是最新版"
+    rm -f "$tmp"
+    return 0
+  fi
+  echo -e "${C_YELLOW}发现新版本，正在更新脚本...${C_RESET}"
+  # 尝试直接覆盖当前脚本
+  if [ -w "$0" ]; then
+    if mv "$tmp" "$0" && chmod +x "$0"; then
+      ok "已更新脚本：$0"
+      log "self_update: updated $0"
+      echo "请重新运行脚本以应用更新。"
+      exit 0
+    else
+      err "更新失败：写入 $0 失败"
+      rm -f "$tmp"
+      return 1
+    fi
+  fi
+  # 如果没有写权限，尝试使用 sudo
+  if command -v sudo >/dev/null 2>&1; then
+    warn "当前无写权限，将尝试使用 sudo 覆盖安装（可能会提示输入密码）"
+    if sudo mv "$tmp" "$0" && sudo chmod +x "$0"; then
+      ok "已使用 sudo 更新脚本：$0"
+      log "self_update: sudo updated $0"
+      echo "请重新运行脚本以应用更新。"
+      exit 0
+    else
+      err "sudo 更新失败，请手动替换 $0（新文件位于 $tmp）"
+      return 1
+    fi
+  fi
+  warn "无法自动更新脚本：无写权限且未检测到 sudo。新文件位于 $tmp，请手动替换 $0"
+  return 1
+}
 
-# ────────────────────────────── 主菜单 ──────────────────────────────
+# ────────────────────────────── 主菜单与其余功能（略写，保持原样）─────────────────────────────
+
 main_menu() {
   while true; do
     clear
@@ -249,7 +331,7 @@ main_menu() {
     echo -e "  ${C_BLUE}[6]${C_RESET} 📂 批量扫描   - 从文件读取网段列表"
     echo -e "  ${C_DIM}  ────────────────────────────────────────────${C_RESET}"
     echo -e "  [7] 📊 结果管理   [8] 🔍 TLS 验证   [9] ⭐ 收藏夹"
-    echo -e "  [s] ⚙️  设置       [u] ⬆️  更新脚本   [0] 🚪 退出"
+    echo -e "  [s] ⚙️  设置       [u] ⬆️  更新脚本   [t] 🔄 更新工具   [0] 🚪 退出"
     echo -e "${C_BOLD}╚════════════════════════════════════════════╝${C_RESET}"
     read -rp "  请选择功能: " choice
 
@@ -265,6 +347,7 @@ main_menu() {
       9) menu_favorites ;;
       s|S) menu_settings ;;
       u|U) self_update ;;
+      t|T) update_scanner ;;
       0) echo "  再见 👋"; exit 0 ;;
       *) warn "无效选择" ; sleep 1 ;;
     esac
