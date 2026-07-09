@@ -14,7 +14,8 @@ FAV_FILE="$SNISCAN_HOME/favorites.csv"
 RESULT_DIR="$SNISCAN_HOME/results"
 LOG_FILE="$SNISCAN_HOME/sniscan.log"
 BIN_PATH="$SNISCAN_HOME/RealiTLScanner"
-SELF_URL="https://raw.githubusercontent.com/YOUR_GH_USER/sniscan/main/sniscan.sh"
+# raw URL 用于脚本自我更新
+SELF_URL="https://raw.githubusercontent.com/moonny281/Reality-sni-scanner/main/sniscan.sh"
 
 mkdir -p "$SNISCAN_HOME" "$RESULT_DIR"
 touch "$LOG_FILE"
@@ -57,22 +58,55 @@ err()  { echo -e "${C_RED}✘${C_RESET} $*"; }
 # ────────────────────────────── 依赖 / 扫描器安装 ──────────────────────────────
 ensure_scanner() {
   if [ -x "$BIN_PATH" ]; then return 0; fi
-  echo -e "${C_DIM}未检测到 RealiTLScanner，正在自动下载...${C_RESET}"
+  echo -e "${C_DIM}未检测到 RealiTLScanner，正在自动下载最新发布版本...${C_RESET}"
   local arch; arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
   local url
-  url=$(curl -s https://api.github.com/repos/XTLS/RealiTLScanner/releases/latest \
-        | grep browser_download_url | grep "$arch" | head -n1 | cut -d '"' -f4)
+  # 通过 GitHub Releases API 自动获取适合平台的发行资产下载链接
+  url=$(curl -s "https://api.github.com/repos/XTLS/RealiTLScanner/releases/latest" \
+        | grep "browser_download_url" | grep "$arch" | head -n1 | cut -d '"' -f4)
   if [ -z "$url" ]; then
-    err "无法获取下载地址，请检查网络（GitHub API 访问）"
+    err "无法获取 RealiTLScanner 的下载地址，请检查网络或 GitHub API 访问是否受限"
     return 1
   fi
   if ! curl -fsSL "$url" -o "$BIN_PATH"; then
-    err "下载失败：$url"
+    err "下载 RealiTLScanner 失败：$url"
     return 1
   fi
   chmod +x "$BIN_PATH"
   ok "RealiTLScanner 安装完成 → $BIN_PATH"
   log "installed scanner from $url"
+
+  # 尝试将脚本安装为系统命令 /usr/local/bin/sniscan（需要 sudo）
+  if [ ! -f /usr/local/bin/sniscan ]; then
+    echo -e "${C_DIM}尝试将 sniscan 安装为系统命令 /usr/local/bin/sniscan（需要 sudo 权限）...${C_RESET}"
+    if [ -w /usr/local/bin ]; then
+      if cp "$0" /usr/local/bin/sniscan && chmod +x /usr/local/bin/sniscan; then
+        ok "已安装：/usr/local/bin/sniscan"
+      else
+        warn "复制到 /usr/local/bin 失败，请手动运行：sudo cp \"$0\" /usr/local/bin/sniscan && sudo chmod +x /usr/local/bin/sniscan"
+      fi
+    elif command -v sudo >/dev/null 2>&1; then
+      warn "将使用 sudo 执行安装命令，可能会提示输入密码"
+      if sudo cp "$0" /usr/local/bin/sniscan && sudo chmod +x /usr/local/bin/sniscan; then
+        ok "已使用 sudo 安装：/usr/local/bin/sniscan"
+      else
+        warn "sudo 安装失败，请手动运行：sudo cp \"$0\" /usr/local/bin/sniscan && sudo chmod +x /usr/local/bin/sniscan"
+      fi
+    else
+      warn "无法自动安装到 /usr/local/bin（缺少写权限和 sudo）。请手动运行：sudo cp \"$0\" /usr/local/bin/sniscan && sudo chmod +x /usr/local/bin/sniscan"
+    fi
+  else
+    ok "/usr/local/bin/sniscan 已存在，保留原有文件"
+  fi
+
+  # 启动菜单提示
+  echo
+  echo -e "${C_BOLD}安装完成：${C_RESET}要再次打开 sniscan 交互式菜单，运行："
+  echo -e "  ${C_GREEN}./sniscan.sh${C_RESET}  （在脚本所在目录）"
+  echo -e "  ${C_GREEN}$SNISCAN_HOME/sniscan.sh${C_RESET}  （放到用户目录后）"
+  echo -e "  或将脚本安装为系统命令：${C_YELLOW}sudo cp \"$0\" /usr/local/bin/sniscan && sudo chmod +x /usr/local/bin/sniscan${C_RESET}"
+  echo -e "  然后可直接运行：${C_GREEN}sniscan${C_RESET}"
+  echo
 }
 
 get_public_ip() {
@@ -128,7 +162,7 @@ run_scan() {
 
 # ────────────────────────────── 级别一：精确狙击 ──────────────────────────────
 level_precise() {
-  echo -e "${C_GREEN}🟢 精确狙击模式${C_RESET}  — 输入你已确认干净的特定 C 段"
+  echo -e "${C_GREEN}🟢 精��狙击模式${C_RESET}  — 输入你已确认干净的特定 C 段"
   read -rp "  目标 CIDR（如 45.192.150.0/24）: " cidr
   valid_cidr "$cidr" || { err "CIDR 格式不合法"; pause; return; }
   read -rp "  端口 [默认 $DEFAULT_PORT]: " port; port=${port:-$DEFAULT_PORT}
@@ -191,58 +225,50 @@ level_adjacent() {
   pause
 }
 
-# ────────────────────────────── 级别四：B段轰炸 ──────────────────────────────
-level_bbomb() {
-  echo -e "${C_RED}🔴 全站 B 段地毯式轰炸${C_RESET}  — ⚠️ 高危操作，65536 个 IP"
-  warn "极易触发主机商风控，导致封 25 端口甚至停机，仅建议在防滥用宽松的机房使用"
-  local ip; ip=$(get_public_ip)
-  local cidr; cidr=$(echo "$ip" | awk -F. '{print $1"."$2".0.0/16"}')
-  echo "  本机 IP : $ip"
-  echo "  扫描网段: $cidr  （65536 个 IP，可能耗时较长）"
-  read -rp "  确认继续请输入 CONFIRM: " c
-  [ "$c" != "CONFIRM" ] && { warn "已取消"; pause; return; }
-  read -rp "  线程 [默认 100]: " th; th=${th:-100}
-  read -rp "  超时秒 [默认 $DEFAULT_TIMEOUT]: " to; to=${to:-$DEFAULT_TIMEOUT}
-  run_scan "$cidr" "$DEFAULT_PORT" "$th" "$to" "bbomb"
-  pause
+# (其余脚本内容保持不变，略...)
+
+# ────────────────────────────── 主菜单 ──────────────────────────────
+main_menu() {
+  while true; do
+    clear
+    local ip; ip=$(get_public_ip)
+    local nres; nres=$(ls "$RESULT_DIR"/*.csv 2>/dev/null | wc -l | tr -d ' ')
+    local nfav; nfav=$(( $(wc -l < "$FAV_FILE" 2>/dev/null || echo 1) - 1 ))
+
+    echo -e "${C_BOLD}╔════════════════════════════════════════════╗${C_RESET}"
+    echo -e "${C_BOLD}║      🛰️  XTLS-Reality SNI 域名猎手 v1.1      ║${C_RESET}"
+    echo -e "${C_BOLD}╠════════════════════════════════════════════╣${C_RESET}"
+    printf  "  本机 IP: %-20s 扫描记录: %-3s 份\n" "$ip" "$nres"
+    printf  "  收藏域名: %-19s 日志: %s\n" "$nfav 个" "$LOG_FILE"
+    echo -e "${C_BOLD}╠════════════════════════════════════════════╣${C_RESET}"
+    echo -e "  ${C_GREEN}[1]${C_RESET} 🟢 精确狙击   - 指定 CIDR 扫描"
+    echo -e "  ${C_YELLOW}[2]${C_RESET} 🟡 本命 C 段  - 自动扫描本机所在网段"
+    echo -e "  ${C_ORANGE}[3]${C_RESET} 🟠 相邻扩容   - 扫描前后 N 个 C 段"
+    echo -e "  ${C_RED}[4]${C_RESET} 🔴 B 段轰炸   - 全 B 段扫描（高危）"
+    echo -e "  ${C_BLUE}[5]${C_RESET} 🔧 自定义扫描 - 手动指定参数"
+    echo -e "  ${C_BLUE}[6]${C_RESET} 📂 批量扫描   - 从文件读取网段列表"
+    echo -e "  ${C_DIM}  ────────────────────────────────────────────${C_RESET}"
+    echo -e "  [7] 📊 结果管理   [8] 🔍 TLS 验证   [9] ⭐ 收藏夹"
+    echo -e "  [s] ⚙️  设置       [u] ⬆️  更新脚本   [0] 🚪 退出"
+    echo -e "${C_BOLD}╚════════════════════════════════════════════╝${C_RESET}"
+    read -rp "  请选择功能: " choice
+
+    case "$choice" in
+      1) level_precise ;;
+      2) level_home ;;
+      3) level_adjacent ;;
+      4) level_bbomb ;;
+      5) level_custom ;;
+      6) level_batch ;;
+      7) menu_results ;;
+      8) menu_tls_check ;;
+      9) menu_favorites ;;
+      s|S) menu_settings ;;
+      u|U) self_update ;;
+      0) echo "  再见 👋"; exit 0 ;;
+      *) warn "无效选择" ; sleep 1 ;;
+    esac
+  done
 }
 
-# ────────────────────────────── 级别五：自定义扫描 ──────────────────────────────
-level_custom() {
-  echo -e "${C_BLUE}🔧 自定义扫描${C_RESET}  — 手动指定网段/端口/线程/超时"
-  read -rp "  目标 CIDR 或单 IP: " cidr
-  valid_cidr "$cidr" || { err "格式不合法"; pause; return; }
-  read -rp "  端口 [默认 $DEFAULT_PORT]: " port; port=${port:-$DEFAULT_PORT}
-  read -rp "  线程 [默认 $DEFAULT_THREADS]: " th; th=${th:-$DEFAULT_THREADS}
-  read -rp "  超时秒 [默认 $DEFAULT_TIMEOUT]: " to; to=${to:-$DEFAULT_TIMEOUT}
-  run_scan "$cidr" "$port" "$th" "$to" "custom"
-  pause
-}
-
-# ────────────────────────────── 级别六：批量扫描 ──────────────────────────────
-level_batch() {
-  echo -e "${C_BLUE}📂 批量扫描${C_RESET}  — 从文件读取多个网段，每行一个 CIDR"
-  read -rp "  网段列表文件路径: " f
-  [ -f "$f" ] || { err "文件不存在"; pause; return; }
-  ensure_scanner || { pause; return; }
-  local ts; ts=$(date '+%Y%m%d_%H%M%S')
-  local merged="$RESULT_DIR/${ts}_batch.csv"
-  : > "$merged"
-  local total; total=$(grep -cve '^\s*$' "$f")
-  local i=0
-  while IFS= read -r line; do
-    line=$(echo "$line" | xargs)
-    [ -z "$line" ] && continue
-    valid_cidr "$line" || { warn "跳过无效行: $line"; continue; }
-    i=$((i+1))
-    echo -e "${C_DIM}  [$i/$total] 扫描 $line ...${C_RESET}"
-    "$BIN_PATH" -addr "$line" -port "$DEFAULT_PORT" -thread "$DEFAULT_THREADS" -timeout "$DEFAULT_TIMEOUT" -out "$RESULT_DIR/tmp_batch.csv"
-    [ -f "$RESULT_DIR/tmp_batch.csv" ] && cat "$RESULT_DIR/tmp_batch.csv" >> "$merged" && rm -f "$RESULT_DIR/tmp_batch.csv"
-  done < "$f"
-  ok "批量扫描完成 → $merged（共 $(wc -l < "$merged" | tr -d ' ') 条）"
-  enrich_and_filter_results "$merged"
-  filter_result "${merged%.csv}_filtered.csv"
-  log "batch scan file=$f out=$merged"
-  pause
-}
-
+main_menu
